@@ -1,0 +1,11 @@
+{
+    "code-runner.executorMap": {
+        "cpp": "cmd.exe /c run_spellbuilder.bat"
+    },
+    "code-runner.runInTerminal": true,
+    "code-runner.saveFileBeforeRun": true,
+    "code-runner.preserveFocus": false,
+    "code-runner.fileDirectoryAsCwd": true,
+    "C_Cpp.default.compilerPath": "C:/raylib/w64devkit/bin/g++.exe",
+    "C_Cpp.default.cppStandard": "c++17"
+}

@@ -1,0 +1,70 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build Spellbuilder",
+            "type": "process",
+            "command": "C:\\raylib\\w64devkit\\bin\\g++.exe",
+            "args": [
+                "-std=c++17",
+                "-IC:\\raylib\\raylib\\src",
+                "main.cpp",
+                "graph.cpp",
+                "features.cpp",
+                "spells.cpp",
+                "spell_data.cpp",
+                "icons_data.cpp",
+                "pdf_export.cpp",
+                "-LC:\\raylib\\raylib\\src",
+                "-lraylib",
+                "-lopengl32",
+                "-lgdi32",
+                "-lwinmm",
+                "-o",
+                "dots.exe"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Run Spellbuilder",
+            "type": "process",
+            "command": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool\\dots.exe",
+            "options": {
+                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+            },
+            "dependsOn": "Build Spellbuilder",
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build and run tests",
+            "type": "process",
+            "command": "C:\\raylib\\w64devkit\\bin\\g++.exe",
+            "args": [
+                "-std=c++17",
+                "test_graph.cpp",
+                "graph.cpp",
+                "features.cpp",
+                "spells.cpp",
+                "spell_data.cpp",
+                "pdf_export.cpp",
+                "-o",
+                "test_graph.exe"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+            },
+            "problemMatcher": "$gcc"
+        }
+    ]
+}

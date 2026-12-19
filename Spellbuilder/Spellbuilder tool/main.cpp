@@ -1,0 +1,554 @@
+// Spell graph editor (raylib)
+// Build: g++ main.cpp graph.cpp features.cpp spells.cpp spell_data.cpp icons_data.cpp pdf_export.cpp -o dots.exe -I C:/raylib/raylib/src -L C:/raylib/raylib/src -lraylib -lopengl32 -lgdi32 -lwinmm -std=c++17
+//
+// Controls:
+//   Search box (top left)          -> type a spell name, click a result (or Enter) to draw it
+//   Drag from one dot to another   -> create a link
+//   Right-click a link             -> delete it
+//   Click a class icon (centre)    -> switch it on/off (class symbol, tie-breaker)
+//   P or the "Save PDF" button     -> save the graph as a PDF (no text) in "Saved graphs"
+//   B or the "Black & white" box   -> save the PDF in black and white (file name ends with _bw)
+//   C                              -> clear everything
+//   Esc                            -> leave the search box
+
+#include "raylib.h"
+#include "spells.h"
+#include "icons.h"
+#include "layout.h"
+#include "pdf_export.h"
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+static const float DOT_RADIUS  = 14.0f;
+static const float PIP_RADIUS  = 21.0f;
+static const float PIP_SPACING = 52.0f;
+static const float ROW_H       = 24.0f;   // height of a search result
+static const int   MAX_RESULTS = 8;
+
+// ---------- Font ----------
+
+static Font gFont;
+
+// Tries a few common system fonts, falls back to raylib's built-in one.
+// To use your own font, put its path first in this list.
+Font loadUiFont() {
+    const char* candidates[] = {
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/consola.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    };
+    for (const char* path : candidates) {
+        if (FileExists(path)) {
+            Font f = LoadFontEx(path, 48, nullptr, 0);   // 48 px source, scales down smoothly
+            SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
+            return f;
+        }
+    }
+    return GetFontDefault();
+}
+
+// Drop-in replacement for DrawText that uses the loaded font.
+void Text(const char* text, int x, int y, int size, Color color) {
+    DrawTextEx(gFont, text, {(float)x, (float)y}, (float)size, 1.0f, color);
+}
+
+// Text centred horizontally on cx.
+void TextCentered(const std::string& text, int cx, int y, int size, Color color) {
+    Vector2 w = MeasureTextEx(gFont, text.c_str(), (float)size, 1.0f);
+    Text(text.c_str(), cx - (int)(w.x / 2), y, size, color);
+}
+
+// ---------- Class icons ----------
+
+static std::array<Texture2D, NUM_MARK_PIPS> gPipIcon;
+static std::array<bool, NUM_MARK_PIPS> gHasPipIcon{};
+static std::vector<PdfIcon> gPdfIcons(NUM_MARK_PIPS);   // the same icons, as masks for the PDF
+
+// Loads the embedded icon of every class that has a pip (needs the window to exist).
+void loadPipIcons() {
+    for (int p = 0; p < NUM_MARK_PIPS; ++p) {
+        const IconData* icon = iconForClass(CLASS_NAMES[MARK_CLASS[p]]);
+        gHasPipIcon[p] = (icon != nullptr);
+        if (!icon) continue;
+        Image img = LoadImageFromMemory(".png", icon->data, icon->size);
+        ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+
+        // keep the transparency of the icon for the PDF export
+        const unsigned char* px = (const unsigned char*)img.data;
+        gPdfIcons[p].width = img.width;
+        gPdfIcons[p].height = img.height;
+        gPdfIcons[p].alpha.resize((size_t)img.width * img.height);
+        for (size_t i = 0; i < gPdfIcons[p].alpha.size(); ++i) gPdfIcons[p].alpha[i] = px[4 * i + 3];
+
+        gPipIcon[p] = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(gPipIcon[p], TEXTURE_FILTER_BILINEAR);
+    }
+}
+
+void unloadPipIcons() {
+    for (int p = 0; p < NUM_MARK_PIPS; ++p) {
+        if (gHasPipIcon[p]) UnloadTexture(gPipIcon[p]);
+    }
+}
+
+// Class icon of pip p, centred on pos and tinted (two letters if the class has no icon).
+void drawPipIcon(int p, Vector2 pos, float size, Color tint) {
+    if (!gHasPipIcon[p]) {
+        TextCentered(pipLabel(p), (int)pos.x, (int)(pos.y - size / 3), (int)(size * 0.5f), tint);
+        return;
+    }
+    const Texture2D& t = gPipIcon[p];
+    DrawTexturePro(t, {0, 0, (float)t.width, (float)t.height},
+                   {pos.x - size / 2, pos.y - size / 2, size, size}, {0, 0}, 0.0f, tint);
+}
+
+const int MARK_GAP = 3;
+
+// Width taken by drawMark() for this class symbol.
+int markWidth(unsigned mark, int size) {
+    int n = 0;
+    for (int p = 0; p < NUM_MARK_PIPS; ++p) if ((mark >> p) & 1u) ++n;
+    if (n == 0) return (int)MeasureTextEx(gFont, "no symbol", size * 0.8f, 1.0f).x;
+    return n * (size + MARK_GAP) - MARK_GAP;
+}
+
+// Icons of the pips that are on in `mark`, left to right from (x, y); "no symbol" if none.
+void drawMark(unsigned mark, int x, int y, int size, Color tint) {
+    int offset = 0;
+    for (int p = 0; p < NUM_MARK_PIPS; ++p) {
+        if (!((mark >> p) & 1u)) continue;
+        drawPipIcon(p, {x + offset + size / 2.0f, y + size / 2.0f}, (float)size, tint);
+        offset += size + MARK_GAP;
+    }
+    if (offset == 0) Text("no symbol", x, y + 2, (int)(size * 0.8f), GRAY);
+}
+
+// A line of text followed by the class symbol, centred together on cx.
+void TextAndMarkCentered(const std::string& text, unsigned mark, int cx, int y, int size, Color color) {
+    int textW = (int)MeasureTextEx(gFont, text.c_str(), (float)size, 1.0f).x;
+    const int gap = 10;
+    int total = textW + gap + markWidth(mark, size + 2);
+    int x0 = cx - total / 2;
+    Text(text.c_str(), x0, y, size, color);
+    drawMark(mark, x0 + textW + gap, y - 1, size + 2, DARKBLUE);
+}
+
+// ---------- Layout / drawing helpers ----------
+
+// Same layout for the main circle and the mini graphs (shared with the PDF export).
+Vector2 dotPosition(int i, Vector2 center, float radius) {
+    float x, y;
+    dotPoint(i, center.x, center.y, radius, x, y);
+    return {x, y};
+}
+
+// What each link length (layer) stands for.
+const char* attributeName(int len) {
+    static const char* names[] = {"", "Level", "School", "Damage", "Area", "Range", "Duration"};
+    return names[len];
+}
+
+Color lengthColor(int len) {
+    Rgb c = lengthRgb(len);
+    return {c.r, c.g, c.b, 255};
+}
+
+// Position of class pip p (a row of pips in the middle of the circle).
+Vector2 pipPosition(int p, Vector2 center) {
+    return {center.x + (p - (NUM_MARK_PIPS - 1) / 2.0f) * PIP_SPACING, center.y};
+}
+
+// ---------- Mouse picking ----------
+
+// Index of the dot under point p, or -1.
+int dotAt(const std::vector<Vector2>& dots, Vector2 p) {
+    for (int i = 0; i < (int)dots.size(); ++i) {
+        if (CheckCollisionPointCircle(p, dots[i], DOT_RADIUS + 4)) return i;
+    }
+    return -1;
+}
+
+// Index of the class pip under point p, or -1.
+int pipAt(Vector2 center, Vector2 p) {
+    for (int i = 0; i < NUM_MARK_PIPS; ++i) {
+        if (CheckCollisionPointCircle(p, pipPosition(i, center), PIP_RADIUS)) return i;
+    }
+    return -1;
+}
+
+// Index of the link under point p, or -1 (newest first, since it is drawn on top).
+int linkAt(const std::vector<Vector2>& dots, const std::vector<Link>& links, Vector2 p) {
+    for (int i = (int)links.size() - 1; i >= 0; --i) {
+        if (CheckCollisionPointLine(p, dots[links[i].a], dots[links[i].b], 6)) return i;
+    }
+    return -1;
+}
+
+// ---------- PDF file names ----------
+
+// "Fire Bolt" -> "Fire_Bolt" (letters and digits only, spaces become underscores)
+std::string safeFileName(const std::string& name) {
+    std::string out;
+    for (char ch : name) {
+        if (std::isalnum((unsigned char)ch)) out += ch;
+        else if (ch == ' ') out += '_';
+    }
+    return out.empty() ? "graph" : out;
+}
+
+bool fileAlreadyExists(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return f.good();
+}
+
+// "Fireball.pdf", or "Fireball (2).pdf", "Fireball (3).pdf"... if it already exists
+std::string freePdfName(const std::string& folder, const std::string& base) {
+    std::filesystem::path path = std::filesystem::path(folder) / (base + ".pdf");
+    for (int n = 2; fileAlreadyExists(path.string()); ++n)
+        path = std::filesystem::path(folder) / (base + " (" + std::to_string(n) + ").pdf");
+    return path.string();
+}
+
+// ---------- Main ----------
+
+int main() {
+    const int W = 1200, H = 700;
+    InitWindow(W, H, "Spell graph");
+    SetTargetFPS(60);
+    SetExitKey(KEY_NULL);   // Esc leaves the search box instead of closing the window
+    gFont = loadUiFont();
+    loadPipIcons();
+
+    Vector2 center{450, 350};
+    float ringRadius = 250.0f;
+
+    std::vector<Vector2> dots;
+    for (int i = 0; i < NUM_DOTS; ++i) {
+        dots.push_back(dotPosition(i, center, ringRadius));
+    }
+
+    // --- State ---
+    std::vector<Link> links;
+    unsigned classMark = 0;   // class symbol: bit p = pip p is on
+    int dragFrom = -1;
+
+    std::string query;        // search box
+    bool searchFocus = false;
+    int resultSel = 0;
+    float backspaceHeld = 0.0f;
+    const Rectangle searchBox{10, 8, 260, 30};
+    const Rectangle pdfButton{10, 262, 150, 30};
+    const Rectangle bwOption{10, 298, 170, 24};   // "Black & white" check box and its label
+    bool pdfBlackAndWhite = false;
+
+    std::string statusText;   // message under the left panel
+    double statusUntil = 0.0;
+    Color statusColor = DARKGREEN;
+
+    auto setStatus = [&](const std::string& text, Color color) {
+        statusText = text;
+        statusColor = color;
+        statusUntil = GetTime() + 4.0;
+    };
+
+    // Draw a known spell by itself (what clicking a search result does)
+    auto selectSpell = [&](const KnownSpell& k) {
+        links = spellLinks(k);
+        Spell s = decodeSpell(links);
+        // the class symbol is only needed when other spells share the six components
+        classMark = candidateSpells(s).size() > 1 ? k.mark : 0;
+        query.clear();
+        searchFocus = false;
+        dragFrom = -1;
+    };
+
+    auto savePdf = [&]() {
+        if (links.empty()) {
+            setStatus("Nothing to save: draw a graph first", RED);
+            return;
+        }
+        Spell s = decodeSpell(links);
+        s.classMark = classMark;
+        std::vector<const KnownSpell*> found = findSpells(s);
+        std::string base = found.size() == 1 ? safeFileName(found[0]->name) : "graph";
+        if (pdfBlackAndWhite) base += "_bw";
+        const std::string folder = "../Saved graphs";
+        std::error_code error;
+        std::filesystem::create_directories(folder, error);
+        if (error) {
+            setStatus("Could not create " + folder + ": " + error.message(), RED);
+            return;
+        }
+        std::string path = freePdfName(folder, base);
+        if (exportGraphPdf(path, links, classMark, gPdfIcons, pdfBlackAndWhite)) setStatus("Saved " + path, DARKGREEN);
+        else setStatus("Could not write " + path, RED);
+    };
+
+    while (!WindowShouldClose()) {
+        Vector2 mouse = GetMousePosition();
+
+        // --- Search box: typing ---
+        if (searchFocus) {
+            int ch;
+            while ((ch = GetCharPressed()) > 0) {
+                bool leadingSpace = (ch == ' ' && query.empty());
+                if (ch >= 32 && ch <= 126 && !leadingSpace && query.size() < 40) {
+                    query += (char)ch;
+                    resultSel = 0;
+                }
+            }
+            if (IsKeyPressed(KEY_BACKSPACE)) {
+                if (!query.empty()) query.pop_back();
+                backspaceHeld = 0.0f;
+                resultSel = 0;
+            } else if (IsKeyDown(KEY_BACKSPACE)) {   // hold to keep deleting
+                backspaceHeld += GetFrameTime();
+                if (backspaceHeld > 0.45f && !query.empty()) {
+                    query.pop_back();
+                    backspaceHeld -= 0.05f;
+                    resultSel = 0;
+                }
+            } else {
+                backspaceHeld = 0.0f;
+            }
+        }
+
+        // --- Search results ---
+        std::vector<const KnownSpell*> results;
+        bool moreResults = false;
+        if (!query.empty()) {
+            results = searchSpells(query, MAX_RESULTS + 1);
+            if ((int)results.size() > MAX_RESULTS) {
+                results.resize(MAX_RESULTS);
+                moreResults = true;
+            }
+        }
+        resultSel = results.empty() ? 0 : std::clamp(resultSel, 0, (int)results.size() - 1);
+
+        bool dropdownOpen = searchFocus && !query.empty();
+        int dropdownRows = dropdownOpen ? (int)std::max<size_t>(results.size(), 1) + (moreResults ? 1 : 0) : 0;
+        Rectangle dropdown{searchBox.x, searchBox.y + searchBox.height + 2, searchBox.width, ROW_H * dropdownRows};
+
+        bool overDropdown = dropdownOpen && CheckCollisionPointRec(mouse, dropdown);
+        bool overSearchBox = CheckCollisionPointRec(mouse, searchBox);
+        bool overButton = CheckCollisionPointRec(mouse, pdfButton);
+        bool overBwOption = CheckCollisionPointRec(mouse, bwOption);
+        bool overUi = overDropdown || overSearchBox || overButton || overBwOption;
+
+        int hoverRow = overDropdown ? (int)((mouse.y - dropdown.y) / ROW_H) : -1;
+        if (hoverRow >= 0 && hoverRow < (int)results.size()) resultSel = hoverRow;
+
+        // --- Search box: keys ---
+        if (searchFocus) {
+            if (IsKeyPressed(KEY_DOWN) && !results.empty()) resultSel = std::min(resultSel + 1, (int)results.size() - 1);
+            if (IsKeyPressed(KEY_UP)) resultSel = std::max(resultSel - 1, 0);
+            if (IsKeyPressed(KEY_ENTER) && !results.empty()) selectSpell(*results[resultSel]);
+            if (IsKeyPressed(KEY_ESCAPE)) {
+                searchFocus = false;
+                query.clear();
+            }
+        }
+
+        int hover = overUi ? -1 : dotAt(dots, mouse);
+        int hoverPip = overUi ? -1 : pipAt(center, mouse);
+        int hoverLink = (hover == -1 && hoverPip == -1 && !overUi) ? linkAt(dots, links, mouse) : -1;
+
+        // --- Mouse ---
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (dropdownOpen && hoverRow >= 0 && hoverRow < (int)results.size()) {
+                selectSpell(*results[hoverRow]);
+            } else if (overSearchBox) {
+                searchFocus = true;
+            } else if (overButton) {
+                savePdf();
+            } else if (overBwOption) {
+                pdfBlackAndWhite = !pdfBlackAndWhite;
+            } else {
+                searchFocus = false;
+                if (hoverPip != -1) classMark ^= 1u << hoverPip;
+                else dragFrom = hover;
+            }
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            if (dragFrom != -1 && hover != -1 && hover != dragFrom &&
+                !linkExists(links, dragFrom, hover)) {
+                links.push_back({dragFrom, hover});
+            }
+            dragFrom = -1;
+        }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && hoverLink != -1) {
+            links.erase(links.begin() + hoverLink);
+        }
+
+        // --- Shortcuts (not while typing a name) ---
+        if (!searchFocus) {
+            if (IsKeyPressed(KEY_C)) {
+                links.clear();
+                classMark = 0;
+            }
+            if (IsKeyPressed(KEY_P)) savePdf();
+            if (IsKeyPressed(KEY_B)) pdfBlackAndWhite = !pdfBlackAndWhite;
+        }
+
+        Spell spell = decodeSpell(links);
+        spell.classMark = classMark;
+        std::vector<const KnownSpell*> candidates = candidateSpells(spell);
+        std::vector<const KnownSpell*> found = findSpells(spell);
+
+        // --- Drawing ---
+        BeginDrawing();
+        ClearBackground(RAYWHITE);
+
+        // Links, colored by length
+        for (int i = 0; i < (int)links.size(); ++i) {
+            Color c = lengthColor(linkLength(links[i].a, links[i].b));
+            if (i == hoverLink) c = BLACK;   // deletion highlight
+            DrawLineEx(dots[links[i].a], dots[links[i].b], 3.0f, c);
+        }
+
+        // Preview line while dragging
+        if (dragFrom != -1) {
+            DrawLineEx(dots[dragFrom], mouse, 2.0f, Fade(BLUE, 0.6f));
+        }
+
+        // Class symbol: one icon per class in the middle (on top of the links)
+        for (int p = 0; p < NUM_MARK_PIPS; ++p) {
+            Vector2 pos = pipPosition(p, center);
+            bool on = (classMark >> p) & 1u;
+            DrawCircleV(pos, PIP_RADIUS + 3, RAYWHITE);   // hides links behind the pip
+            if (on) DrawCircleV(pos, PIP_RADIUS, DARKBLUE);
+            else DrawRing(pos, PIP_RADIUS - 2, PIP_RADIUS, 0, 360, 36, p == hoverPip ? ORANGE : GRAY);
+            drawPipIcon(p, pos, PIP_RADIUS * 1.7f, on ? RAYWHITE : (p == hoverPip ? ORANGE : GRAY));
+        }
+        if (hoverPip != -1)
+            TextCentered(CLASS_NAMES[MARK_CLASS[hoverPip]], (int)center.x, (int)center.y + 34, 14, DARKGRAY);
+
+        // Dots
+        for (int i = 0; i < NUM_DOTS; ++i) {
+            Color c = (i == dragFrom) ? BLUE : (i == hover ? ORANGE : MAROON);
+            if (i == HOLLOW_DOT) {
+                DrawCircleV(dots[i], DOT_RADIUS, RAYWHITE);   // hides links through the middle
+                DrawRing(dots[i], DOT_RADIUS - 4, DOT_RADIUS, 0, 360, 36, c);
+            } else {
+                DrawCircleV(dots[i], DOT_RADIUS, c);
+            }
+        }
+
+        // Spell name(s), top centre
+        const int cx = (int)center.x;
+        if (!links.empty()) {
+            if (candidates.empty()) {
+                TextCentered("Unknown spell", cx, 2, 24, GRAY);
+                std::vector<SpellMatch> close = closestSpells(spell, 5, 3);
+                for (int i = 0; i < (int)close.size(); ++i)
+                    TextCentered("~ " + close[i].spell->name + " (" + std::to_string(close[i].score) + "/6)",
+                                 cx, 32 + 19 * i, 17, GRAY);
+            } else if (found.size() == 1) {
+                TextCentered(found[0]->name, cx, 2, 24, DARKGREEN);
+                if (candidates.size() > 1)
+                    TextAndMarkCentered("told apart by the class symbol", found[0]->mark, cx, 32, 17, GRAY);
+            } else {
+                // Several spells share these components: show them with the symbol each one needs
+                TextCentered("One of " + std::to_string(candidates.size()) + " spells - set the class symbol",
+                             cx, 2, 22, BLACK);
+                int shown = (int)std::min<size_t>(candidates.size(), 3);
+                for (int i = 0; i < shown; ++i)
+                    TextAndMarkCentered(candidates[i]->name, candidates[i]->mark, cx, 30 + 19 * i, 17, DARKGRAY);
+                if (candidates.size() > 3)
+                    TextCentered("+" + std::to_string(candidates.size() - 3) + " more", cx, 30 + 19 * 3, 17, GRAY);
+            }
+        }
+
+        // Decoded spell (left)
+        Text(TextFormat("Links: %d", (int)links.size()), 10, 48, 20, DARKGRAY);
+        Text(TextFormat("Level:  %s", featureName(1, spell.level).c_str()),      10, 78,  18, lengthColor(1));
+        Text(TextFormat("School: %s", featureName(2, spell.school).c_str()),     10, 102, 18, lengthColor(2));
+        Text(TextFormat("Damage: %s", featureName(3, spell.damageType).c_str()), 10, 126, 18, lengthColor(3));
+        Text(TextFormat("Area:   %s", featureName(4, spell.area).c_str()),       10, 150, 18, lengthColor(4));
+        Text(TextFormat("Range:  %s", featureName(5, spell.range).c_str()),      10, 174, 18, lengthColor(5));
+        Text(TextFormat("Duration: %s", featureName(6, spell.duration).c_str()), 10, 198, 18, lengthColor(6));
+        Text("Class symbol:", 10, 232, 16, DARKBLUE);
+        drawMark(classMark, 118, 230, 20, DARKBLUE);
+
+        // Save PDF button
+        DrawRectangleRec(pdfButton, overButton ? Color{205, 218, 238, 255} : Color{226, 231, 239, 255});
+        DrawRectangleLinesEx(pdfButton, 1.0f, GRAY);
+        TextCentered("Save PDF  (P)", (int)(pdfButton.x + pdfButton.width / 2), (int)pdfButton.y + 6, 17, DARKBLUE);
+
+        // "Black & white" option for the PDF
+        Rectangle box{bwOption.x, bwOption.y + 3, 18, 18};
+        DrawRectangleRec(box, WHITE);
+        DrawRectangleLinesEx(box, 1.0f, overBwOption ? ORANGE : GRAY);
+        if (pdfBlackAndWhite) DrawRectangle((int)box.x + 4, (int)box.y + 4, 10, 10, DARKBLUE);
+        Text("Black & white  (B)", (int)box.x + 26, (int)bwOption.y + 3, 16, DARKGRAY);
+
+        // Decomposition panel (right): one mini graph per attribute, two columns
+        for (int len = 1; len <= MAX_LEN; ++len) {
+            int col = (len - 1) / 3, row = (len - 1) % 3;
+            Vector2 c{855.0f + 230.0f * col, 120.0f + 190.0f * row};
+            std::vector<Link> sub = layer(links, len);
+
+            TextCentered(TextFormat("%s (%d/%d)", attributeName(len), (int)sub.size(), NUM_DOTS),
+                         (int)c.x, (int)c.y - 78, 16, lengthColor(len));
+            TextCentered(TextFormat("#%d", spell.index[len]), (int)c.x, (int)c.y + 52, 14, GRAY);
+            TextCentered(canonicalString(spell.raw[len]), (int)c.x, (int)c.y + 69, 13, GRAY);
+
+            for (const Link& l : sub) {
+                DrawLineEx(dotPosition(l.a, c, 45), dotPosition(l.b, c, 45), 2.0f, lengthColor(len));
+            }
+            for (int i = 0; i < NUM_DOTS; ++i) {
+                Vector2 p = dotPosition(i, c, 45);
+                if (i == HOLLOW_DOT) DrawRing(p, 2, 4, 0, 360, 16, GRAY);
+                else DrawCircleV(p, 4, GRAY);
+            }
+        }
+
+        // Status message (PDF saved...)
+        if (GetTime() < statusUntil) Text(statusText.c_str(), 10, H - 58, 16, statusColor);
+
+        Text("Drag between dots to link | Right-click a link to delete it | Click a class icon: class symbol | C: clear all",
+             10, H - 30, 18, GRAY);
+
+        // Search box and its results, on top of everything
+        DrawRectangleRec(searchBox, WHITE);
+        DrawRectangleLinesEx(searchBox, searchFocus ? 2.0f : 1.0f, searchFocus ? DARKBLUE : GRAY);
+        if (query.empty() && !searchFocus) {
+            Text("Search a spell...", (int)searchBox.x + 8, (int)searchBox.y + 6, 18, GRAY);
+        } else {
+            Text(query.c_str(), (int)searchBox.x + 8, (int)searchBox.y + 6, 18, BLACK);
+            if (searchFocus && std::fmod(GetTime(), 1.0) < 0.5) {
+                int w = (int)MeasureTextEx(gFont, query.c_str(), 18.0f, 1.0f).x;
+                DrawRectangle((int)searchBox.x + 9 + w, (int)searchBox.y + 6, 2, 20, DARKBLUE);
+            }
+        }
+        if (dropdownOpen) {
+            DrawRectangleRec(dropdown, WHITE);
+            DrawRectangleLinesEx(dropdown, 1.0f, GRAY);
+            for (int i = 0; i < (int)results.size(); ++i) {
+                Rectangle row{dropdown.x + 1, dropdown.y + i * ROW_H, dropdown.width - 2, ROW_H};
+                if (i == resultSel) DrawRectangleRec(row, Color{214, 228, 248, 255});
+                Text(results[i]->name.c_str(), (int)row.x + 8, (int)row.y + 4, 17, BLACK);
+            }
+            if (results.empty()) Text("No spell found", (int)dropdown.x + 8, (int)dropdown.y + 4, 17, GRAY);
+            if (moreResults)
+                Text("... keep typing to narrow down", (int)dropdown.x + 8,
+                     (int)(dropdown.y + results.size() * ROW_H) + 4, 15, GRAY);
+        }
+
+        EndDrawing();
+    }
+
+    unloadPipIcons();
+    UnloadFont(gFont);
+    CloseWindow();
+    return 0;
+}
