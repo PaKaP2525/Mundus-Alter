@@ -262,7 +262,7 @@ std::string safeFileName(const std::string& name) {
         if (std::isalnum((unsigned char)ch)) out += ch;
         else if (ch == ' ') out += '_';
     }
-    return out.empty() ? "graph" : out;
+    return out.empty() ? "Unknown Spell" : out;
 }
 
 bool fileAlreadyExists(const std::string& path) {
@@ -323,6 +323,14 @@ int main() {
     bool colorMenuOpen = false;
     bool formatMenuOpen = false;
     bool darkMode = true;
+    bool saveNameDialogOpen = false;
+    bool saveNameError = false;
+    std::string saveName;
+    float saveNameBackspaceHeld = 0.0f;
+    const Rectangle saveNameDialog{390, 260, 420, 180};
+    const Rectangle saveNameInput{410, 320, 380, 34};
+    const Rectangle saveNameCancel{580, 370, 100, 34};
+    const Rectangle saveNameConfirm{690, 370, 100, 34};
 
     std::string statusText;   // message under the left panel
     double statusUntil = 0.0;
@@ -332,6 +340,34 @@ int main() {
         statusText = text;
         statusIsError = isError;
         statusUntil = GetTime() + 4.0;
+    };
+
+    auto saveNamedGraph = [&]() {
+        size_t first = saveName.find_first_not_of(" \t\r\n");
+        size_t last = saveName.find_last_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+            saveNameError = true;
+            return;
+        }
+
+        saveNameError = false;
+        std::string base = safeFileName(saveName.substr(first, last - first + 1));
+        if (blackAndWhite) base += "_bw";
+        const std::string extension = saveAsPng ? ".png" : ".pdf";
+        std::error_code error;
+        std::filesystem::create_directories(savedGraphsFolder, error);
+        if (error) {
+            setStatus("Could not create " + savedGraphsFolder.string() + ": " + error.message(),
+                      true);
+            saveNameDialogOpen = false;
+            return;
+        }
+        std::string path = freeFileName(savedGraphsFolder.string(), base, extension);
+        bool saved = saveAsPng ? exportGraphPng(path, links, classMark, gPdfIcons, blackAndWhite)
+                               : exportGraphPdf(path, links, classMark, gPdfIcons, blackAndWhite);
+        if (saved) setStatus("Saved " + path, false);
+        else setStatus("Could not write " + path, true);
+        saveNameDialogOpen = false;
     };
 
     // Draw a known spell by itself (what clicking a search result does)
@@ -353,28 +389,45 @@ int main() {
         Spell s = decodeSpell(links);
         s.classMark = classMark;
         std::vector<const KnownSpell*> found = findSpells(s);
-        std::string base = found.size() == 1 ? safeFileName(found[0]->name) : "graph";
-        if (blackAndWhite) base += "_bw";
-        const std::string extension = saveAsPng ? ".png" : ".pdf";
-        std::error_code error;
-        std::filesystem::create_directories(savedGraphsFolder, error);
-        if (error) {
-            setStatus("Could not create " + savedGraphsFolder.string() + ": " + error.message(),
-                      true);
-            return;
-        }
-        std::string path = freeFileName(savedGraphsFolder.string(), base, extension);
-        bool saved = saveAsPng ? exportGraphPng(path, links, classMark, gPdfIcons, blackAndWhite)
-                               : exportGraphPdf(path, links, classMark, gPdfIcons, blackAndWhite);
-        if (saved) setStatus("Saved " + path, false);
-        else setStatus("Could not write " + path, true);
+        saveName = found.size() == 1 ? found[0]->name : "Unknown Spell";
+        saveNameError = false;
+        saveNameDialogOpen = true;
+        searchFocus = false;
+        colorMenuOpen = false;
+        formatMenuOpen = false;
     };
 
     while (!WindowShouldClose()) {
         Vector2 mouse = GetMousePosition();
 
-        // --- Search box: typing ---
-        if (searchFocus) {
+        // --- Save-name dialog: typing ---
+        if (saveNameDialogOpen) {
+            int ch;
+            while ((ch = GetCharPressed()) > 0) {
+                if (ch >= 32 && ch <= 126 && saveName.size() < 80) {
+                    saveName += (char)ch;
+                    saveNameError = false;
+                }
+            }
+            if (IsKeyPressed(KEY_BACKSPACE)) {
+                if (!saveName.empty()) {
+                    saveName.pop_back();
+                    saveNameError = false;
+                }
+                saveNameBackspaceHeld = 0.0f;
+            } else if (IsKeyDown(KEY_BACKSPACE)) {
+                saveNameBackspaceHeld += GetFrameTime();
+                if (saveNameBackspaceHeld > 0.45f && !saveName.empty()) {
+                    saveName.pop_back();
+                    saveNameBackspaceHeld -= 0.05f;
+                }
+            } else {
+                saveNameBackspaceHeld = 0.0f;
+            }
+            if (IsKeyPressed(KEY_ENTER)) saveNamedGraph();
+            else if (IsKeyPressed(KEY_ESCAPE)) saveNameDialogOpen = false;
+        } else if (searchFocus) {
+            // --- Search box: typing ---
             int ch;
             while ((ch = GetCharPressed()) > 0) {
                 bool leadingSpace = (ch == ' ' && query.empty());
@@ -426,9 +479,12 @@ int main() {
         bool overPngFormatOption = formatMenuOpen && CheckCollisionPointRec(mouse, pngFormatOption);
         bool overThemeButton = CheckCollisionPointRec(mouse, themeButton);
         bool overClearButton = CheckCollisionPointRec(mouse, clearButton);
-        bool overUi = overDropdown || overSearchBox || overSaveButton || overColorSelector ||
-                      overColorOptionColor || overColorOptionBw || overFormatSelector ||
-                      overPdfFormatOption || overPngFormatOption || overThemeButton || overClearButton;
+        bool overSaveNameCancel = saveNameDialogOpen && CheckCollisionPointRec(mouse, saveNameCancel);
+        bool overSaveNameConfirm = saveNameDialogOpen && CheckCollisionPointRec(mouse, saveNameConfirm);
+        bool overUi = saveNameDialogOpen || overDropdown || overSearchBox || overSaveButton ||
+                      overColorSelector || overColorOptionColor || overColorOptionBw ||
+                      overFormatSelector || overPdfFormatOption || overPngFormatOption ||
+                      overThemeButton || overClearButton;
 
         int hoverRow = overDropdown ? (int)((mouse.y - dropdown.y) / ROW_H) : -1;
         if (hoverRow >= 0 && hoverRow < (int)results.size()) resultSel = hoverRow;
@@ -439,44 +495,49 @@ int main() {
 
         // --- Mouse ---
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            if (formatMenuOpen && !overFormatSelector && !overPdfFormatOption && !overPngFormatOption)
-                formatMenuOpen = false;
-            if (colorMenuOpen && !overColorSelector && !overColorOptionColor && !overColorOptionBw)
-                colorMenuOpen = false;
-            if (dropdownOpen && hoverRow >= 0 && hoverRow < (int)results.size()) {
-                selectSpell(*results[hoverRow]);
-            } else if (overSearchBox) {
-                searchFocus = true;
-            } else if (overSaveButton) {
-                saveGraph();
-            } else if (overClearButton) {
-                links.clear();
-                classMark = 0;
-                dragFrom = -1;
-            } else if (overThemeButton) {
-                darkMode = !darkMode;
-            } else if (overColorOptionColor) {
-                blackAndWhite = false;
-                colorMenuOpen = false;
-            } else if (overColorOptionBw) {
-                blackAndWhite = true;
-                colorMenuOpen = false;
-            } else if (overColorSelector) {
-                colorMenuOpen = !colorMenuOpen;
-                formatMenuOpen = false;
-            } else if (overPdfFormatOption) {
-                saveAsPng = false;
-                formatMenuOpen = false;
-            } else if (overPngFormatOption) {
-                saveAsPng = true;
-                formatMenuOpen = false;
-            } else if (overFormatSelector) {
-                formatMenuOpen = !formatMenuOpen;
-                colorMenuOpen = false;
+            if (saveNameDialogOpen) {
+                if (overSaveNameCancel) saveNameDialogOpen = false;
+                else if (overSaveNameConfirm) saveNamedGraph();
             } else {
-                searchFocus = false;
-                if (hoverPip != -1) classMark ^= 1u << hoverPip;
-                else dragFrom = hover;
+                if (formatMenuOpen && !overFormatSelector && !overPdfFormatOption && !overPngFormatOption)
+                    formatMenuOpen = false;
+                if (colorMenuOpen && !overColorSelector && !overColorOptionColor && !overColorOptionBw)
+                    colorMenuOpen = false;
+                if (dropdownOpen && hoverRow >= 0 && hoverRow < (int)results.size()) {
+                    selectSpell(*results[hoverRow]);
+                } else if (overSearchBox) {
+                    searchFocus = true;
+                } else if (overSaveButton) {
+                    saveGraph();
+                } else if (overClearButton) {
+                    links.clear();
+                    classMark = 0;
+                    dragFrom = -1;
+                } else if (overThemeButton) {
+                    darkMode = !darkMode;
+                } else if (overColorOptionColor) {
+                    blackAndWhite = false;
+                    colorMenuOpen = false;
+                } else if (overColorOptionBw) {
+                    blackAndWhite = true;
+                    colorMenuOpen = false;
+                } else if (overColorSelector) {
+                    colorMenuOpen = !colorMenuOpen;
+                    formatMenuOpen = false;
+                } else if (overPdfFormatOption) {
+                    saveAsPng = false;
+                    formatMenuOpen = false;
+                } else if (overPngFormatOption) {
+                    saveAsPng = true;
+                    formatMenuOpen = false;
+                } else if (overFormatSelector) {
+                    formatMenuOpen = !formatMenuOpen;
+                    colorMenuOpen = false;
+                } else {
+                    searchFocus = false;
+                    if (hoverPip != -1) classMark ^= 1u << hoverPip;
+                    else dragFrom = hover;
+                }
             }
         }
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
@@ -700,6 +761,45 @@ int main() {
             if (moreResults)
                 Text("... keep typing to narrow down", (int)dropdown.x + 8,
                      (int)(dropdown.y + results.size() * ROW_H) + 4, 15, palette.mutedText);
+        }
+
+        if (saveNameDialogOpen) {
+            DrawRectangle(0, 0, W, H, Fade(BLACK, 0.55f));
+            DrawRectangleRec(saveNameDialog, palette.surface);
+            DrawRectangleLinesEx(saveNameDialog, 1.0f, palette.border);
+            Text("Name this spell", (int)saveNameDialog.x + 20, (int)saveNameDialog.y + 16,
+                 20, palette.text);
+
+            DrawRectangleRec(saveNameInput, palette.inputBackground);
+            DrawRectangleLinesEx(saveNameInput, 1.0f, palette.accent);
+            if (saveNameError)
+                Text("Please enter a name for the spell", (int)saveNameDialog.x + 20,
+                     (int)saveNameDialog.y + 43, 14, palette.error);
+            size_t visibleStart = 0;
+            while (visibleStart < saveName.size() &&
+                   MeasureTextEx(gFont, saveName.c_str() + visibleStart, 18.0f, 1.0f).x >
+                       saveNameInput.width - 22) {
+                ++visibleStart;
+            }
+            std::string visibleName = saveName.substr(visibleStart);
+            Text(visibleName.c_str(), (int)saveNameInput.x + 8, (int)saveNameInput.y + 7,
+                 18, palette.inputText);
+            if (std::fmod(GetTime(), 1.0) < 0.5) {
+                int textWidth = (int)MeasureTextEx(gFont, visibleName.c_str(), 18.0f, 1.0f).x;
+                DrawRectangle((int)saveNameInput.x + 9 + textWidth,
+                              (int)saveNameInput.y + 7, 2, 20, palette.accent);
+            }
+
+            DrawRectangleRec(saveNameCancel,
+                             overSaveNameCancel ? palette.surfaceHover : palette.inputBackground);
+            DrawRectangleLinesEx(saveNameCancel, 1.0f, palette.border);
+            TextCentered("Cancel", (int)(saveNameCancel.x + saveNameCancel.width / 2),
+                         (int)saveNameCancel.y + 8, 16, palette.text);
+            DrawRectangleRec(saveNameConfirm,
+                             overSaveNameConfirm ? palette.surfaceHover : palette.selection);
+            DrawRectangleLinesEx(saveNameConfirm, 1.0f, palette.border);
+            TextCentered("Save", (int)(saveNameConfirm.x + saveNameConfirm.width / 2),
+                         (int)saveNameConfirm.y + 8, 16, palette.accent);
         }
 
         EndDrawing();
