@@ -1,5 +1,5 @@
 #pragma once
-// Geometry and colours shared by the window and the PDF export. No raylib in here.
+// Geometry and colours shared by the window and graph exports. No raylib in here.
 #include "graph.h"
 #include <cmath>
 

@@ -1,13 +1,14 @@
 // Spell graph editor (raylib)
-// Build: g++ main.cpp graph.cpp features.cpp spells.cpp spell_data.cpp icons_data.cpp pdf_export.cpp -o dots.exe -I C:/raylib/raylib/src -L C:/raylib/raylib/src -lraylib -lopengl32 -lgdi32 -lwinmm -std=c++17
+// Build with run_spellbuilder.bat.
 //
 // Controls:
 //   Search box (top left)          -> type a spell name, click a result (or Enter) to draw it
 //   Drag from one dot to another   -> create a link
 //   Right-click a link             -> delete it
 //   Click a class icon (centre)    -> switch it on/off (class symbol, tie-breaker)
-//   P or the "Save PDF" button     -> save the graph as a PDF (no text) in "Saved graphs"
-//   B or the "Black & white" box   -> save the PDF in black and white (file name ends with _bw)
+//   P or the save button           -> save the graph in the selected format
+//   Format selector                -> choose PDF or transparent PNG output
+//   B or the "Black & white" box   -> use monochrome output (file name ends with _bw)
 //   C                              -> clear everything
 //   Esc                            -> leave the search box
 
@@ -16,6 +17,8 @@
 #include "icons.h"
 #include "layout.h"
 #include "pdf_export.h"
+#include "png_export.h"
+#include "wish_app_icon_data.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -162,6 +165,17 @@ Color lengthColor(int len) {
     return {c.r, c.g, c.b, 255};
 }
 
+void setSpellbuilderIcon() {
+    Image icon = LoadImageFromMemory(".png", WISH_APP_ICON_PNG, (int)sizeof(WISH_APP_ICON_PNG));
+    if (!IsImageValid(icon)) {
+        TraceLog(LOG_ERROR, "Failed to load embedded Wish_app_icon");
+        return;
+    }
+    ImageResize(&icon, 64, 64);
+    SetWindowIcon(icon);
+    UnloadImage(icon);
+}
+
 // Position of class pip p (a row of pips in the middle of the circle).
 Vector2 pipPosition(int p, Vector2 center) {
     return {center.x + (p - (NUM_MARK_PIPS - 1) / 2.0f) * PIP_SPACING, center.y};
@@ -193,7 +207,7 @@ int linkAt(const std::vector<Vector2>& dots, const std::vector<Link>& links, Vec
     return -1;
 }
 
-// ---------- PDF file names ----------
+// ---------- Export file names ----------
 
 // "Fire Bolt" -> "Fire_Bolt" (letters and digits only, spaces become underscores)
 std::string safeFileName(const std::string& name) {
@@ -210,11 +224,11 @@ bool fileAlreadyExists(const std::string& path) {
     return f.good();
 }
 
-// "Fireball.pdf", or "Fireball (2).pdf", "Fireball (3).pdf"... if it already exists
-std::string freePdfName(const std::string& folder, const std::string& base) {
-    std::filesystem::path path = std::filesystem::path(folder) / (base + ".pdf");
+// Adds a numbered suffix when this export already exists.
+std::string freeFileName(const std::string& folder, const std::string& base, const std::string& extension) {
+    std::filesystem::path path = std::filesystem::path(folder) / (base + extension);
     for (int n = 2; fileAlreadyExists(path.string()); ++n)
-        path = std::filesystem::path(folder) / (base + " (" + std::to_string(n) + ").pdf");
+        path = std::filesystem::path(folder) / (base + " (" + std::to_string(n) + ")" + extension);
     return path.string();
 }
 
@@ -222,11 +236,14 @@ std::string freePdfName(const std::string& folder, const std::string& base) {
 
 int main() {
     const int W = 1200, H = 700;
-    InitWindow(W, H, "Spell graph");
+    InitWindow(W, H, "Zgliboulou Spellbuilder");
+    setSpellbuilderIcon();
     SetTargetFPS(60);
     SetExitKey(KEY_NULL);   // Esc leaves the search box instead of closing the window
     gFont = loadUiFont();
     loadPipIcons();
+    const std::filesystem::path savedGraphsFolder =
+        std::filesystem::path(GetApplicationDirectory()) / "Saved graphs";
 
     Vector2 center{450, 350};
     float ringRadius = 250.0f;
@@ -246,9 +263,14 @@ int main() {
     int resultSel = 0;
     float backspaceHeld = 0.0f;
     const Rectangle searchBox{10, 8, 260, 30};
-    const Rectangle pdfButton{10, 262, 150, 30};
-    const Rectangle bwOption{10, 298, 170, 24};   // "Black & white" check box and its label
-    bool pdfBlackAndWhite = false;
+    const Rectangle saveButton{10, 262, 150, 30};
+    const Rectangle bwOption{10, 298, 170, 24};
+    const Rectangle formatSelector{10, 326, 180, 26};
+    const Rectangle pdfFormatOption{10, 352, 180, 24};
+    const Rectangle pngFormatOption{10, 376, 180, 24};
+    bool blackAndWhite = false;
+    bool saveAsPng = false;
+    bool formatMenuOpen = false;
 
     std::string statusText;   // message under the left panel
     double statusUntil = 0.0;
@@ -271,7 +293,7 @@ int main() {
         dragFrom = -1;
     };
 
-    auto savePdf = [&]() {
+    auto saveGraph = [&]() {
         if (links.empty()) {
             setStatus("Nothing to save: draw a graph first", RED);
             return;
@@ -280,16 +302,18 @@ int main() {
         s.classMark = classMark;
         std::vector<const KnownSpell*> found = findSpells(s);
         std::string base = found.size() == 1 ? safeFileName(found[0]->name) : "graph";
-        if (pdfBlackAndWhite) base += "_bw";
-        const std::string folder = "../Saved graphs";
+        if (blackAndWhite) base += "_bw";
+        const std::string extension = saveAsPng ? ".png" : ".pdf";
         std::error_code error;
-        std::filesystem::create_directories(folder, error);
+        std::filesystem::create_directories(savedGraphsFolder, error);
         if (error) {
-            setStatus("Could not create " + folder + ": " + error.message(), RED);
+            setStatus("Could not create " + savedGraphsFolder.string() + ": " + error.message(), RED);
             return;
         }
-        std::string path = freePdfName(folder, base);
-        if (exportGraphPdf(path, links, classMark, gPdfIcons, pdfBlackAndWhite)) setStatus("Saved " + path, DARKGREEN);
+        std::string path = freeFileName(savedGraphsFolder.string(), base, extension);
+        bool saved = saveAsPng ? exportGraphPng(path, links, classMark, gPdfIcons, blackAndWhite)
+                               : exportGraphPdf(path, links, classMark, gPdfIcons, blackAndWhite);
+        if (saved) setStatus("Saved " + path, DARKGREEN);
         else setStatus("Could not write " + path, RED);
     };
 
@@ -340,14 +364,19 @@ int main() {
 
         bool overDropdown = dropdownOpen && CheckCollisionPointRec(mouse, dropdown);
         bool overSearchBox = CheckCollisionPointRec(mouse, searchBox);
-        bool overButton = CheckCollisionPointRec(mouse, pdfButton);
+        bool overSaveButton = CheckCollisionPointRec(mouse, saveButton);
         bool overBwOption = CheckCollisionPointRec(mouse, bwOption);
-        bool overUi = overDropdown || overSearchBox || overButton || overBwOption;
+        bool overFormatSelector = CheckCollisionPointRec(mouse, formatSelector);
+        bool overPdfFormatOption = formatMenuOpen && CheckCollisionPointRec(mouse, pdfFormatOption);
+        bool overPngFormatOption = formatMenuOpen && CheckCollisionPointRec(mouse, pngFormatOption);
+        bool overUi = overDropdown || overSearchBox || overSaveButton || overBwOption || overFormatSelector ||
+                      overPdfFormatOption || overPngFormatOption;
 
         int hoverRow = overDropdown ? (int)((mouse.y - dropdown.y) / ROW_H) : -1;
         if (hoverRow >= 0 && hoverRow < (int)results.size()) resultSel = hoverRow;
 
         // --- Search box: keys ---
+        if (formatMenuOpen && IsKeyPressed(KEY_ESCAPE)) formatMenuOpen = false;
         if (searchFocus) {
             if (IsKeyPressed(KEY_DOWN) && !results.empty()) resultSel = std::min(resultSel + 1, (int)results.size() - 1);
             if (IsKeyPressed(KEY_UP)) resultSel = std::max(resultSel - 1, 0);
@@ -364,14 +393,24 @@ int main() {
 
         // --- Mouse ---
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (formatMenuOpen && !overFormatSelector && !overPdfFormatOption && !overPngFormatOption)
+                formatMenuOpen = false;
             if (dropdownOpen && hoverRow >= 0 && hoverRow < (int)results.size()) {
                 selectSpell(*results[hoverRow]);
             } else if (overSearchBox) {
                 searchFocus = true;
-            } else if (overButton) {
-                savePdf();
+            } else if (overSaveButton) {
+                saveGraph();
             } else if (overBwOption) {
-                pdfBlackAndWhite = !pdfBlackAndWhite;
+                blackAndWhite = !blackAndWhite;
+            } else if (overPdfFormatOption) {
+                saveAsPng = false;
+                formatMenuOpen = false;
+            } else if (overPngFormatOption) {
+                saveAsPng = true;
+                formatMenuOpen = false;
+            } else if (overFormatSelector) {
+                formatMenuOpen = !formatMenuOpen;
             } else {
                 searchFocus = false;
                 if (hoverPip != -1) classMark ^= 1u << hoverPip;
@@ -395,8 +434,8 @@ int main() {
                 links.clear();
                 classMark = 0;
             }
-            if (IsKeyPressed(KEY_P)) savePdf();
-            if (IsKeyPressed(KEY_B)) pdfBlackAndWhite = !pdfBlackAndWhite;
+            if (IsKeyPressed(KEY_P)) saveGraph();
+            if (IsKeyPressed(KEY_B)) blackAndWhite = !blackAndWhite;
         }
 
         Spell spell = decodeSpell(links);
@@ -479,18 +518,39 @@ int main() {
         Text("Class symbol:", 10, 232, 16, DARKBLUE);
         drawMark(classMark, 118, 230, 20, DARKBLUE);
 
-        // Save PDF button
-        DrawRectangleRec(pdfButton, overButton ? Color{205, 218, 238, 255} : Color{226, 231, 239, 255});
-        DrawRectangleLinesEx(pdfButton, 1.0f, GRAY);
-        TextCentered("Save PDF  (P)", (int)(pdfButton.x + pdfButton.width / 2), (int)pdfButton.y + 6, 17, DARKBLUE);
+        // Save button
+        DrawRectangleRec(saveButton, overSaveButton ? Color{205, 218, 238, 255} : Color{226, 231, 239, 255});
+        DrawRectangleLinesEx(saveButton, 1.0f, GRAY);
+        TextCentered("Save  (P)", (int)(saveButton.x + saveButton.width / 2),
+                     (int)saveButton.y + 6, 17, DARKBLUE);
 
-        // "Black & white" option for the PDF
+        // "Black & white" option for either export format
         Rectangle box{bwOption.x, bwOption.y + 3, 18, 18};
         DrawRectangleRec(box, WHITE);
         DrawRectangleLinesEx(box, 1.0f, overBwOption ? ORANGE : GRAY);
-        if (pdfBlackAndWhite) DrawRectangle((int)box.x + 4, (int)box.y + 4, 10, 10, DARKBLUE);
+        if (blackAndWhite) DrawRectangle((int)box.x + 4, (int)box.y + 4, 10, 10, DARKBLUE);
         Text("Black & white  (B)", (int)box.x + 26, (int)bwOption.y + 3, 16, DARKGRAY);
 
+        DrawRectangleRec(formatSelector, overFormatSelector ? Color{205, 218, 238, 255}
+                                                            : Color{226, 231, 239, 255});
+        DrawRectangleLinesEx(formatSelector, 1.0f, GRAY);
+        Text(saveAsPng ? "Format: PNG" : "Format: PDF",
+             (int)formatSelector.x + 8, (int)formatSelector.y + 4, 16, DARKBLUE);
+        float arrowX = formatSelector.x + formatSelector.width - 14;
+        DrawTriangle({arrowX - 5, formatSelector.y + 10}, {arrowX + 5, formatSelector.y + 10},
+                     {arrowX, formatSelector.y + 16}, DARKGRAY);
+
+        if (formatMenuOpen) {
+            const Color selectedFormat{214, 228, 248, 255};
+            DrawRectangleRec(pdfFormatOption, saveAsPng ? WHITE : selectedFormat);
+            DrawRectangleRec(pngFormatOption, saveAsPng ? selectedFormat : WHITE);
+            if (overPdfFormatOption) DrawRectangleRec(pdfFormatOption, Color{205, 218, 238, 255});
+            if (overPngFormatOption) DrawRectangleRec(pngFormatOption, Color{205, 218, 238, 255});
+            DrawRectangleLinesEx({formatSelector.x, pdfFormatOption.y, formatSelector.width,
+                                  pdfFormatOption.height + pngFormatOption.height}, 1.0f, GRAY);
+            Text("PDF", (int)pdfFormatOption.x + 8, (int)pdfFormatOption.y + 3, 16, DARKGRAY);
+            Text("PNG", (int)pngFormatOption.x + 8, (int)pngFormatOption.y + 3, 16, DARKGRAY);
+        }
         // Decomposition panel (right): one mini graph per attribute, two columns
         for (int len = 1; len <= MAX_LEN; ++len) {
             int col = (len - 1) / 3, row = (len - 1) % 3;
@@ -512,7 +572,7 @@ int main() {
             }
         }
 
-        // Status message (PDF saved...)
+        // Status message for the most recent export.
         if (GetTime() < statusUntil) Text(statusText.c_str(), 10, H - 58, 16, statusColor);
 
         Text("Drag between dots to link | Right-click a link to delete it | Click a class icon: class symbol | C: clear all",

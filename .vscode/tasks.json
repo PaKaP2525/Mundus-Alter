@@ -4,27 +4,14 @@
         {
             "label": "Build Spellbuilder",
             "type": "process",
-            "command": "C:\\raylib\\w64devkit\\bin\\g++.exe",
+            "command": "cmd.exe",
             "args": [
-                "-std=c++17",
-                "-IC:\\raylib\\raylib\\src",
-                "main.cpp",
-                "graph.cpp",
-                "features.cpp",
-                "spells.cpp",
-                "spell_data.cpp",
-                "icons_data.cpp",
-                "pdf_export.cpp",
-                "-LC:\\raylib\\raylib\\src",
-                "-lraylib",
-                "-lopengl32",
-                "-lgdi32",
-                "-lwinmm",
-                "-o",
-                "dots.exe"
+                "/c",
+                "run_spellbuilder.bat",
+                "--build-only"
             ],
             "options": {
-                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+                "cwd": "${workspaceFolder}\\Spellbuilder\\spellbuilder code"
             },
             "group": {
                 "kind": "build",
@@ -35,9 +22,9 @@
         {
             "label": "Run Spellbuilder",
             "type": "process",
-            "command": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool\\dots.exe",
+            "command": "${workspaceFolder}\\Spellbuilder\\Zgliboulou Spellbuilder.exe",
             "options": {
-                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+                "cwd": "${workspaceFolder}\\Spellbuilder"
             },
             "dependsOn": "Build Spellbuilder",
             "group": {
@@ -52,17 +39,24 @@
             "command": "C:\\raylib\\w64devkit\\bin\\g++.exe",
             "args": [
                 "-std=c++17",
+                "-IC:\\raylib\\raylib\\src",
                 "test_graph.cpp",
                 "graph.cpp",
                 "features.cpp",
                 "spells.cpp",
                 "spell_data.cpp",
                 "pdf_export.cpp",
+                "png_export.cpp",
+                "-LC:\\raylib\\raylib\\src",
+                "-lraylib",
+                "-lopengl32",
+                "-lgdi32",
+                "-lwinmm",
                 "-o",
                 "test_graph.exe"
             ],
             "options": {
-                "cwd": "${workspaceFolder}\\Spellbuilder\\Spellbuilder tool"
+                "cwd": "${workspaceFolder}\\Spellbuilder\\spellbuilder code"
             },
             "problemMatcher": "$gcc"
         }

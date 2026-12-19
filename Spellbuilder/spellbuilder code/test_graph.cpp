@@ -1,14 +1,34 @@
 // Window-free checks of the encoding, the keys and the spell lookup.
-// Build: g++ test_graph.cpp graph.cpp features.cpp spells.cpp spell_data.cpp pdf_export.cpp -o test_graph -std=c++17
+// Build through the VS Code test task (raylib required).
 #include "spells.h"
 #include "pdf_export.h"
+#include "png_export.h"
+#include "layout.h"
+#include "raylib.h"
 #include <fstream>
 #include <iterator>
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAILED: %s (line %d)\n", #cond, __LINE__); ++failures; } } while (0)
+
+static bool imageContainsColor(const Image& image, Color color) {
+    const Color* pixels = (const Color*)image.data;
+    for (size_t i = 0; i < (size_t)image.width * image.height; ++i) {
+        if (pixels[i].r == color.r && pixels[i].g == color.g && pixels[i].b == color.b) return true;
+    }
+    return false;
+}
+
+static bool imageIsGrayscale(const Image& image) {
+    const Color* pixels = (const Color*)image.data;
+    for (size_t i = 0; i < (size_t)image.width * image.height; ++i) {
+        if (pixels[i].r != pixels[i].g || pixels[i].g != pixels[i].b) return false;
+    }
+    return true;
+}
 
 static LayerBits fromString(const char* s) {
     LayerBits b = 0;
@@ -285,6 +305,59 @@ int main() {
         CHECK(exportGraphPdf(path, spellLinks(*any), 0b0101, icons, false));
         CHECK(!onlyGreys(readFile(path)));
         std::remove(path);
+    }
+
+    // ---- PNG export ----
+    {
+        const std::vector<Link> links{{0, 1}};
+        const std::vector<PdfIcon> noIcons;
+        const char* colorPath = "test_export_tmp.png";
+        CHECK(exportGraphPng(colorPath, links, 0, noIcons));
+        Image colorImage = LoadImage(colorPath);
+        CHECK(IsImageValid(colorImage));
+        if (IsImageValid(colorImage)) {
+            ImageFormat(&colorImage, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            CHECK(colorImage.width == 1120 && colorImage.height == 1120);
+            CHECK(imageContainsColor(colorImage, {230, 41, 55, 255}));
+            const Color* pixels = (const Color*)colorImage.data;
+            CHECK(pixels[0].a == 0);
+            float hollowX, hollowY;
+            dotPoint(HOLLOW_DOT, 280.0f, 280.0f, 225.0f, hollowX, hollowY);
+            size_t hollowPixel = (size_t)std::lround(hollowY * 2) * colorImage.width +
+                                 (size_t)std::lround(hollowX * 2);
+            CHECK(pixels[hollowPixel].a == 0);
+            UnloadImage(colorImage);
+        }
+        std::remove(colorPath);
+
+        std::vector<PdfIcon> iconMasks(NUM_MARK_PIPS);
+        for (auto& icon : iconMasks) {
+            icon.width = icon.height = 16;
+            icon.alpha.assign(16 * 16, 255);
+        }
+        const char* classPath = "test_export_class_tmp.png";
+        CHECK(exportGraphPng(classPath, links, 1u << (NUM_MARK_PIPS - 1), iconMasks));
+        Image classImage = LoadImage(classPath);
+        CHECK(IsImageValid(classImage));
+        if (IsImageValid(classImage)) {
+            ImageFormat(&classImage, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            const Color* pixels = (const Color*)classImage.data;
+            const Color pipEdge = pixels[(size_t)560 * classImage.width + 516];
+            CHECK(pipEdge.r == PIP_RGB.r && pipEdge.g == PIP_RGB.g && pipEdge.b == PIP_RGB.b);
+            UnloadImage(classImage);
+        }
+        std::remove(classPath);
+
+        const char* bwPath = "test_export_bw_tmp.png";
+        CHECK(exportGraphPng(bwPath, links, 0, noIcons, true));
+        Image bwImage = LoadImage(bwPath);
+        CHECK(IsImageValid(bwImage));
+        if (IsImageValid(bwImage)) {
+            ImageFormat(&bwImage, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            CHECK(imageIsGrayscale(bwImage));
+            UnloadImage(bwImage);
+        }
+        std::remove(bwPath);
     }
 
     printf(failures ? "%d check(s) failed\n" : "All checks passed\n", failures);

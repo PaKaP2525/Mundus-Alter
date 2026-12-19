@@ -3,7 +3,7 @@
         {
             "name": "Win32",
             "includePath": [
-                "${workspaceFolder}/Spellbuilder/Spellbuilder tool/**",
+                "${workspaceFolder}/Spellbuilder/spellbuilder code/**",
                 "C:/raylib/raylib/src/**"
             ],
             "defines": [
