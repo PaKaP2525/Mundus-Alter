@@ -6,7 +6,7 @@ set "RAYLIB_SRC=C:\raylib\raylib\src"
 set "CXX=C:\raylib\w64devkit\bin\g++.exe"
 set "WINDRES=C:\raylib\w64devkit\bin\windres.exe"
 set "ICON_OBJ=%TEMP%\zgliboulou-spellbuilder-%RANDOM%-%RANDOM%.o"
-set "OUTPUT=%~dp0..\Zgliboulou Spellbuilder.exe"
+set "OUTPUT=%~dp0..\Spellbuilder.exe"
 
 "%WINDRES%" spellbuilder.rc -O coff -o "%ICON_OBJ%"
 set "BUILD_RESULT=%errorlevel%"
@@ -20,7 +20,7 @@ if not "%BUILD_RESULT%"=="0" exit /b %BUILD_RESULT%
 if /i "%~1"=="--build-only" exit /b 0
 
 pushd "%~dp0.."
-".\Zgliboulou Spellbuilder.exe"
+".\Spellbuilder.exe"
 set "RUN_RESULT=%errorlevel%"
 popd
 exit /b %RUN_RESULT%

@@ -6,11 +6,11 @@
 //   Drag from one dot to another   -> create a link
 //   Right-click a link             -> delete it
 //   Click a class icon (centre)    -> switch it on/off (class symbol, tie-breaker)
-//   P or the save button           -> save the graph in the selected format
+//   Save button                    -> save the graph in the selected format
 //   Format selector                -> choose PDF or transparent PNG output
-//   B or the "Black & white" box   -> use monochrome output (file name ends with _bw)
-//   C                              -> clear everything
-//   Esc                            -> leave the search box
+//   Color selector                 -> choose color or black-and-white output
+//   Clear button                   -> clear the graph
+//   Sun/moon button                -> toggle dark mode
 
 #include "raylib.h"
 #include "spells.h"
@@ -37,6 +37,44 @@ static const int   MAX_RESULTS = 8;
 // ---------- Font ----------
 
 static Font gFont;
+
+struct UiPalette {
+    Color background;
+    Color text;
+    Color secondaryText;
+    Color mutedText;
+    Color surface;
+    Color surfaceHover;
+    Color selection;
+    Color border;
+    Color inputBackground;
+    Color inputText;
+    Color accent;
+    Color activePip;
+    Color activePipIcon;
+    Color graphNeutral;
+    Color deleteHighlight;
+    Color success;
+    Color error;
+};
+
+static const UiPalette LIGHT_PALETTE{
+    RAYWHITE, BLACK, {64, 64, 64, 255}, {88, 88, 88, 255},
+    {226, 231, 239, 255}, {205, 218, 238, 255}, {214, 228, 248, 255}, {100, 100, 100, 255},
+    WHITE, BLACK, DARKBLUE, DARKBLUE, RAYWHITE, {92, 92, 92, 255}, BLACK, DARKGREEN, RED
+};
+
+static const UiPalette DARK_PALETTE{
+    {18, 19, 24, 255}, {238, 240, 245, 255}, {190, 196, 207, 255}, {145, 154, 169, 255},
+    {34, 36, 44, 255}, {49, 56, 70, 255}, {44, 61, 91, 255}, {82, 90, 106, 255},
+    {27, 29, 35, 255}, {238, 240, 245, 255}, {137, 183, 255, 255}, {34, 79, 135, 255},
+    {246, 248, 252, 255}, {130, 139, 154, 255}, {246, 248, 252, 255}, {111, 211, 147, 255},
+    {255, 132, 132, 255}
+};
+
+const UiPalette& paletteFor(bool darkMode) {
+    return darkMode ? DARK_PALETTE : LIGHT_PALETTE;
+}
 
 // Tries a few common system fonts, falls back to raylib's built-in one.
 // To use your own font, put its path first in this list.
@@ -132,17 +170,18 @@ void drawMark(unsigned mark, int x, int y, int size, Color tint) {
         drawPipIcon(p, {x + offset + size / 2.0f, y + size / 2.0f}, (float)size, tint);
         offset += size + MARK_GAP;
     }
-    if (offset == 0) Text("no symbol", x, y + 2, (int)(size * 0.8f), GRAY);
+    if (offset == 0) Text("no symbol", x, y + 2, (int)(size * 0.8f), tint);
 }
 
 // A line of text followed by the class symbol, centred together on cx.
-void TextAndMarkCentered(const std::string& text, unsigned mark, int cx, int y, int size, Color color) {
+void TextAndMarkCentered(const std::string& text, unsigned mark, int cx, int y, int size, Color color,
+                         Color markTint) {
     int textW = (int)MeasureTextEx(gFont, text.c_str(), (float)size, 1.0f).x;
     const int gap = 10;
     int total = textW + gap + markWidth(mark, size + 2);
     int x0 = cx - total / 2;
     Text(text.c_str(), x0, y, size, color);
-    drawMark(mark, x0 + textW + gap, y - 1, size + 2, DARKBLUE);
+    drawMark(mark, x0 + textW + gap, y - 1, size + 2, markTint);
 }
 
 // ---------- Layout / drawing helpers ----------
@@ -160,9 +199,16 @@ const char* attributeName(int len) {
     return names[len];
 }
 
-Color lengthColor(int len) {
+Color lengthColor(int len, bool darkMode = false) {
     Rgb c = lengthRgb(len);
-    return {c.r, c.g, c.b, 255};
+    Color color{c.r, c.g, c.b, 255};
+    if (darkMode) {
+        constexpr float lift = 0.32f;
+        color.r = (unsigned char)(color.r + (255 - color.r) * lift);
+        color.g = (unsigned char)(color.g + (255 - color.g) * lift);
+        color.b = (unsigned char)(color.b + (255 - color.b) * lift);
+    }
+    return color;
 }
 
 void setSpellbuilderIcon() {
@@ -236,16 +282,16 @@ std::string freeFileName(const std::string& folder, const std::string& base, con
 
 int main() {
     const int W = 1200, H = 700;
-    InitWindow(W, H, "Zgliboulou Spellbuilder");
+    InitWindow(W, H, "Spellbuilder");
     setSpellbuilderIcon();
     SetTargetFPS(60);
-    SetExitKey(KEY_NULL);   // Esc leaves the search box instead of closing the window
+    SetExitKey(KEY_NULL);   // close the app with the window button
     gFont = loadUiFont();
     loadPipIcons();
     const std::filesystem::path savedGraphsFolder =
         std::filesystem::path(GetApplicationDirectory()) / "Saved graphs";
 
-    Vector2 center{450, 350};
+    Vector2 center{485, 350};
     float ringRadius = 250.0f;
 
     std::vector<Vector2> dots;
@@ -263,22 +309,28 @@ int main() {
     int resultSel = 0;
     float backspaceHeld = 0.0f;
     const Rectangle searchBox{10, 8, 260, 30};
-    const Rectangle saveButton{10, 262, 150, 30};
-    const Rectangle bwOption{10, 298, 170, 24};
-    const Rectangle formatSelector{10, 326, 180, 26};
-    const Rectangle pdfFormatOption{10, 352, 180, 24};
-    const Rectangle pngFormatOption{10, 376, 180, 24};
+    const Rectangle saveButton{10, 654, 120, 36};
+    const Rectangle colorSelector{138, 654, 120, 36};
+    const Rectangle formatSelector{266, 654, 120, 36};
+    const Rectangle colorOptionColor{138, 606, 120, 24};
+    const Rectangle colorOptionBw{138, 630, 120, 24};
+    const Rectangle pdfFormatOption{266, 606, 120, 24};
+    const Rectangle pngFormatOption{266, 630, 120, 24};
+    const Rectangle clearButton{1058, 654, 86, 36};
+    const Rectangle themeButton{1154, 654, 36, 36};
     bool blackAndWhite = false;
     bool saveAsPng = false;
+    bool colorMenuOpen = false;
     bool formatMenuOpen = false;
+    bool darkMode = true;
 
     std::string statusText;   // message under the left panel
     double statusUntil = 0.0;
-    Color statusColor = DARKGREEN;
+    bool statusIsError = false;
 
-    auto setStatus = [&](const std::string& text, Color color) {
+    auto setStatus = [&](const std::string& text, bool isError) {
         statusText = text;
-        statusColor = color;
+        statusIsError = isError;
         statusUntil = GetTime() + 4.0;
     };
 
@@ -295,7 +347,7 @@ int main() {
 
     auto saveGraph = [&]() {
         if (links.empty()) {
-            setStatus("Nothing to save: draw a graph first", RED);
+            setStatus("Nothing to save: draw a graph first", true);
             return;
         }
         Spell s = decodeSpell(links);
@@ -307,14 +359,15 @@ int main() {
         std::error_code error;
         std::filesystem::create_directories(savedGraphsFolder, error);
         if (error) {
-            setStatus("Could not create " + savedGraphsFolder.string() + ": " + error.message(), RED);
+            setStatus("Could not create " + savedGraphsFolder.string() + ": " + error.message(),
+                      true);
             return;
         }
         std::string path = freeFileName(savedGraphsFolder.string(), base, extension);
         bool saved = saveAsPng ? exportGraphPng(path, links, classMark, gPdfIcons, blackAndWhite)
                                : exportGraphPdf(path, links, classMark, gPdfIcons, blackAndWhite);
-        if (saved) setStatus("Saved " + path, DARKGREEN);
-        else setStatus("Could not write " + path, RED);
+        if (saved) setStatus("Saved " + path, false);
+        else setStatus("Could not write " + path, true);
     };
 
     while (!WindowShouldClose()) {
@@ -365,27 +418,20 @@ int main() {
         bool overDropdown = dropdownOpen && CheckCollisionPointRec(mouse, dropdown);
         bool overSearchBox = CheckCollisionPointRec(mouse, searchBox);
         bool overSaveButton = CheckCollisionPointRec(mouse, saveButton);
-        bool overBwOption = CheckCollisionPointRec(mouse, bwOption);
+        bool overColorSelector = CheckCollisionPointRec(mouse, colorSelector);
+        bool overColorOptionColor = colorMenuOpen && CheckCollisionPointRec(mouse, colorOptionColor);
+        bool overColorOptionBw = colorMenuOpen && CheckCollisionPointRec(mouse, colorOptionBw);
         bool overFormatSelector = CheckCollisionPointRec(mouse, formatSelector);
         bool overPdfFormatOption = formatMenuOpen && CheckCollisionPointRec(mouse, pdfFormatOption);
         bool overPngFormatOption = formatMenuOpen && CheckCollisionPointRec(mouse, pngFormatOption);
-        bool overUi = overDropdown || overSearchBox || overSaveButton || overBwOption || overFormatSelector ||
-                      overPdfFormatOption || overPngFormatOption;
+        bool overThemeButton = CheckCollisionPointRec(mouse, themeButton);
+        bool overClearButton = CheckCollisionPointRec(mouse, clearButton);
+        bool overUi = overDropdown || overSearchBox || overSaveButton || overColorSelector ||
+                      overColorOptionColor || overColorOptionBw || overFormatSelector ||
+                      overPdfFormatOption || overPngFormatOption || overThemeButton || overClearButton;
 
         int hoverRow = overDropdown ? (int)((mouse.y - dropdown.y) / ROW_H) : -1;
         if (hoverRow >= 0 && hoverRow < (int)results.size()) resultSel = hoverRow;
-
-        // --- Search box: keys ---
-        if (formatMenuOpen && IsKeyPressed(KEY_ESCAPE)) formatMenuOpen = false;
-        if (searchFocus) {
-            if (IsKeyPressed(KEY_DOWN) && !results.empty()) resultSel = std::min(resultSel + 1, (int)results.size() - 1);
-            if (IsKeyPressed(KEY_UP)) resultSel = std::max(resultSel - 1, 0);
-            if (IsKeyPressed(KEY_ENTER) && !results.empty()) selectSpell(*results[resultSel]);
-            if (IsKeyPressed(KEY_ESCAPE)) {
-                searchFocus = false;
-                query.clear();
-            }
-        }
 
         int hover = overUi ? -1 : dotAt(dots, mouse);
         int hoverPip = overUi ? -1 : pipAt(center, mouse);
@@ -395,14 +441,29 @@ int main() {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             if (formatMenuOpen && !overFormatSelector && !overPdfFormatOption && !overPngFormatOption)
                 formatMenuOpen = false;
+            if (colorMenuOpen && !overColorSelector && !overColorOptionColor && !overColorOptionBw)
+                colorMenuOpen = false;
             if (dropdownOpen && hoverRow >= 0 && hoverRow < (int)results.size()) {
                 selectSpell(*results[hoverRow]);
             } else if (overSearchBox) {
                 searchFocus = true;
             } else if (overSaveButton) {
                 saveGraph();
-            } else if (overBwOption) {
-                blackAndWhite = !blackAndWhite;
+            } else if (overClearButton) {
+                links.clear();
+                classMark = 0;
+                dragFrom = -1;
+            } else if (overThemeButton) {
+                darkMode = !darkMode;
+            } else if (overColorOptionColor) {
+                blackAndWhite = false;
+                colorMenuOpen = false;
+            } else if (overColorOptionBw) {
+                blackAndWhite = true;
+                colorMenuOpen = false;
+            } else if (overColorSelector) {
+                colorMenuOpen = !colorMenuOpen;
+                formatMenuOpen = false;
             } else if (overPdfFormatOption) {
                 saveAsPng = false;
                 formatMenuOpen = false;
@@ -411,6 +472,7 @@ int main() {
                 formatMenuOpen = false;
             } else if (overFormatSelector) {
                 formatMenuOpen = !formatMenuOpen;
+                colorMenuOpen = false;
             } else {
                 searchFocus = false;
                 if (hoverPip != -1) classMark ^= 1u << hoverPip;
@@ -428,54 +490,48 @@ int main() {
             links.erase(links.begin() + hoverLink);
         }
 
-        // --- Shortcuts (not while typing a name) ---
-        if (!searchFocus) {
-            if (IsKeyPressed(KEY_C)) {
-                links.clear();
-                classMark = 0;
-            }
-            if (IsKeyPressed(KEY_P)) saveGraph();
-            if (IsKeyPressed(KEY_B)) blackAndWhite = !blackAndWhite;
-        }
-
         Spell spell = decodeSpell(links);
         spell.classMark = classMark;
         std::vector<const KnownSpell*> candidates = candidateSpells(spell);
         std::vector<const KnownSpell*> found = findSpells(spell);
+        const UiPalette& palette = paletteFor(darkMode);
 
         // --- Drawing ---
         BeginDrawing();
-        ClearBackground(RAYWHITE);
+        ClearBackground(palette.background);
 
         // Links, colored by length
         for (int i = 0; i < (int)links.size(); ++i) {
-            Color c = lengthColor(linkLength(links[i].a, links[i].b));
-            if (i == hoverLink) c = BLACK;   // deletion highlight
+            Color c = lengthColor(linkLength(links[i].a, links[i].b), darkMode);
+            if (i == hoverLink) c = palette.deleteHighlight;   // deletion highlight
             DrawLineEx(dots[links[i].a], dots[links[i].b], 3.0f, c);
         }
 
         // Preview line while dragging
         if (dragFrom != -1) {
-            DrawLineEx(dots[dragFrom], mouse, 2.0f, Fade(BLUE, 0.6f));
+            DrawLineEx(dots[dragFrom], mouse, 2.0f, Fade(palette.accent, 0.6f));
         }
 
         // Class symbol: one icon per class in the middle (on top of the links)
         for (int p = 0; p < NUM_MARK_PIPS; ++p) {
             Vector2 pos = pipPosition(p, center);
             bool on = (classMark >> p) & 1u;
-            DrawCircleV(pos, PIP_RADIUS + 3, RAYWHITE);   // hides links behind the pip
-            if (on) DrawCircleV(pos, PIP_RADIUS, DARKBLUE);
-            else DrawRing(pos, PIP_RADIUS - 2, PIP_RADIUS, 0, 360, 36, p == hoverPip ? ORANGE : GRAY);
-            drawPipIcon(p, pos, PIP_RADIUS * 1.7f, on ? RAYWHITE : (p == hoverPip ? ORANGE : GRAY));
+            DrawCircleV(pos, PIP_RADIUS + 3, palette.background);   // hides links behind the pip
+            if (on) DrawCircleV(pos, PIP_RADIUS, palette.activePip);
+            else DrawRing(pos, PIP_RADIUS - 2, PIP_RADIUS, 0, 360, 36,
+                          p == hoverPip ? ORANGE : palette.mutedText);
+            drawPipIcon(p, pos, PIP_RADIUS * 1.7f,
+                        on ? palette.activePipIcon : (p == hoverPip ? ORANGE : palette.mutedText));
         }
         if (hoverPip != -1)
-            TextCentered(CLASS_NAMES[MARK_CLASS[hoverPip]], (int)center.x, (int)center.y + 34, 14, DARKGRAY);
+            TextCentered(CLASS_NAMES[MARK_CLASS[hoverPip]], (int)center.x, (int)center.y + 34, 14,
+                         palette.secondaryText);
 
         // Dots
         for (int i = 0; i < NUM_DOTS; ++i) {
-            Color c = (i == dragFrom) ? BLUE : (i == hover ? ORANGE : MAROON);
+            Color c = (i == dragFrom) ? palette.accent : (i == hover ? ORANGE : MAROON);
             if (i == HOLLOW_DOT) {
-                DrawCircleV(dots[i], DOT_RADIUS, RAYWHITE);   // hides links through the middle
+                DrawCircleV(dots[i], DOT_RADIUS, palette.background);   // hides links through the middle
                 DrawRing(dots[i], DOT_RADIUS - 4, DOT_RADIUS, 0, 360, 36, c);
             } else {
                 DrawCircleV(dots[i], DOT_RADIUS, c);
@@ -486,71 +542,112 @@ int main() {
         const int cx = (int)center.x;
         if (!links.empty()) {
             if (candidates.empty()) {
-                TextCentered("Unknown spell", cx, 2, 24, GRAY);
+                TextCentered("Unknown spell", cx, 2, 24, palette.mutedText);
                 std::vector<SpellMatch> close = closestSpells(spell, 5, 3);
                 for (int i = 0; i < (int)close.size(); ++i)
                     TextCentered("~ " + close[i].spell->name + " (" + std::to_string(close[i].score) + "/6)",
-                                 cx, 32 + 19 * i, 17, GRAY);
+                                 cx, 32 + 19 * i, 17, palette.mutedText);
             } else if (found.size() == 1) {
-                TextCentered(found[0]->name, cx, 2, 24, DARKGREEN);
+                TextCentered(found[0]->name, cx, 2, 24, palette.success);
                 if (candidates.size() > 1)
-                    TextAndMarkCentered("told apart by the class symbol", found[0]->mark, cx, 32, 17, GRAY);
+                    TextAndMarkCentered("told apart by the class symbol", found[0]->mark, cx, 32, 17,
+                                        palette.mutedText, palette.accent);
             } else {
                 // Several spells share these components: show them with the symbol each one needs
                 TextCentered("One of " + std::to_string(candidates.size()) + " spells - set the class symbol",
-                             cx, 2, 22, BLACK);
+                             cx, 2, 22, palette.text);
                 int shown = (int)std::min<size_t>(candidates.size(), 3);
                 for (int i = 0; i < shown; ++i)
-                    TextAndMarkCentered(candidates[i]->name, candidates[i]->mark, cx, 30 + 19 * i, 17, DARKGRAY);
+                    TextAndMarkCentered(candidates[i]->name, candidates[i]->mark, cx, 30 + 19 * i, 17,
+                                        palette.secondaryText, palette.accent);
                 if (candidates.size() > 3)
-                    TextCentered("+" + std::to_string(candidates.size() - 3) + " more", cx, 30 + 19 * 3, 17, GRAY);
+                    TextCentered("+" + std::to_string(candidates.size() - 3) + " more", cx, 30 + 19 * 3, 17,
+                                 palette.mutedText);
             }
         }
 
         // Decoded spell (left)
-        Text(TextFormat("Links: %d", (int)links.size()), 10, 48, 20, DARKGRAY);
-        Text(TextFormat("Level:  %s", featureName(1, spell.level).c_str()),      10, 78,  18, lengthColor(1));
-        Text(TextFormat("School: %s", featureName(2, spell.school).c_str()),     10, 102, 18, lengthColor(2));
-        Text(TextFormat("Damage: %s", featureName(3, spell.damageType).c_str()), 10, 126, 18, lengthColor(3));
-        Text(TextFormat("Area:   %s", featureName(4, spell.area).c_str()),       10, 150, 18, lengthColor(4));
-        Text(TextFormat("Range:  %s", featureName(5, spell.range).c_str()),      10, 174, 18, lengthColor(5));
-        Text(TextFormat("Duration: %s", featureName(6, spell.duration).c_str()), 10, 198, 18, lengthColor(6));
-        Text("Class symbol:", 10, 232, 16, DARKBLUE);
-        drawMark(classMark, 118, 230, 20, DARKBLUE);
+        Text(TextFormat("Links: %d", (int)links.size()), 10, 48, 20, palette.secondaryText);
+        Text(TextFormat("Level:  %s", featureName(1, spell.level).c_str()),      10, 78,  18, lengthColor(1, darkMode));
+        Text(TextFormat("School: %s", featureName(2, spell.school).c_str()),     10, 102, 18, lengthColor(2, darkMode));
+        Text(TextFormat("Damage: %s", featureName(3, spell.damageType).c_str()), 10, 126, 18, lengthColor(3, darkMode));
+        Text(TextFormat("Area:   %s", featureName(4, spell.area).c_str()),       10, 150, 18, lengthColor(4, darkMode));
+        Text(TextFormat("Range:  %s", featureName(5, spell.range).c_str()),      10, 174, 18, lengthColor(5, darkMode));
+        Text(TextFormat("Duration: %s", featureName(6, spell.duration).c_str()), 10, 198, 18, lengthColor(6, darkMode));
+        const char* classSymbolLabel = "Class symbol(s):";
+        Text(classSymbolLabel, 10, 232, 16, palette.accent);
+        int classSymbolLabelWidth = (int)MeasureTextEx(gFont, classSymbolLabel, 16.0f, 1.0f).x;
+        drawMark(classMark, 10 + classSymbolLabelWidth + 6, 230, 20, palette.accent);
 
         // Save button
-        DrawRectangleRec(saveButton, overSaveButton ? Color{205, 218, 238, 255} : Color{226, 231, 239, 255});
-        DrawRectangleLinesEx(saveButton, 1.0f, GRAY);
-        TextCentered("Save  (P)", (int)(saveButton.x + saveButton.width / 2),
-                     (int)saveButton.y + 6, 17, DARKBLUE);
+        DrawRectangleRec(saveButton, overSaveButton ? palette.surfaceHover : palette.surface);
+        DrawRectangleLinesEx(saveButton, 1.0f, palette.border);
+        Text("Save", (int)saveButton.x + 10, (int)saveButton.y + 8, 17, palette.accent);
 
-        // "Black & white" option for either export format
-        Rectangle box{bwOption.x, bwOption.y + 3, 18, 18};
-        DrawRectangleRec(box, WHITE);
-        DrawRectangleLinesEx(box, 1.0f, overBwOption ? ORANGE : GRAY);
-        if (blackAndWhite) DrawRectangle((int)box.x + 4, (int)box.y + 4, 10, 10, DARKBLUE);
-        Text("Black & white  (B)", (int)box.x + 26, (int)bwOption.y + 3, 16, DARKGRAY);
+        // Color mode selector
+        DrawRectangleRec(colorSelector, overColorSelector ? palette.surfaceHover : palette.surface);
+        DrawRectangleLinesEx(colorSelector, 1.0f, palette.border);
+        Text(blackAndWhite ? "Black & white" : "Color",
+             (int)colorSelector.x + 6, (int)colorSelector.y + 10, 16, palette.accent);
+        float colorArrowX = colorSelector.x + colorSelector.width - 8;
+        DrawTriangle({colorArrowX - 3, colorSelector.y + 15}, {colorArrowX + 3, colorSelector.y + 15},
+                     {colorArrowX, colorSelector.y + 20}, palette.secondaryText);
+        if (colorMenuOpen) {
+            DrawRectangleRec(colorOptionColor, blackAndWhite ? palette.inputBackground : palette.selection);
+            DrawRectangleRec(colorOptionBw, blackAndWhite ? palette.selection : palette.inputBackground);
+            if (overColorOptionColor) DrawRectangleRec(colorOptionColor, palette.surfaceHover);
+            if (overColorOptionBw) DrawRectangleRec(colorOptionBw, palette.surfaceHover);
+            DrawRectangleLinesEx({colorSelector.x, colorOptionColor.y, colorSelector.width,
+                                  colorOptionColor.height + colorOptionBw.height}, 1.0f, palette.border);
+            Text("Color", (int)colorOptionColor.x + 7, (int)colorOptionColor.y + 4, 15, palette.secondaryText);
+            Text("Black & white", (int)colorOptionBw.x + 7, (int)colorOptionBw.y + 4, 14,
+                 palette.secondaryText);
+        }
 
-        DrawRectangleRec(formatSelector, overFormatSelector ? Color{205, 218, 238, 255}
-                                                            : Color{226, 231, 239, 255});
-        DrawRectangleLinesEx(formatSelector, 1.0f, GRAY);
+        // Format selector
+        DrawRectangleRec(formatSelector, overFormatSelector ? palette.surfaceHover : palette.surface);
+        DrawRectangleLinesEx(formatSelector, 1.0f, palette.border);
         Text(saveAsPng ? "Format: PNG" : "Format: PDF",
-             (int)formatSelector.x + 8, (int)formatSelector.y + 4, 16, DARKBLUE);
-        float arrowX = formatSelector.x + formatSelector.width - 14;
-        DrawTriangle({arrowX - 5, formatSelector.y + 10}, {arrowX + 5, formatSelector.y + 10},
-                     {arrowX, formatSelector.y + 16}, DARKGRAY);
+             (int)formatSelector.x + 6, (int)formatSelector.y + 10, 16, palette.accent);
+        float arrowX = formatSelector.x + formatSelector.width - 8;
+        DrawTriangle({arrowX - 3, formatSelector.y + 15}, {arrowX + 3, formatSelector.y + 15},
+                     {arrowX, formatSelector.y + 20}, palette.secondaryText);
 
         if (formatMenuOpen) {
-            const Color selectedFormat{214, 228, 248, 255};
-            DrawRectangleRec(pdfFormatOption, saveAsPng ? WHITE : selectedFormat);
-            DrawRectangleRec(pngFormatOption, saveAsPng ? selectedFormat : WHITE);
-            if (overPdfFormatOption) DrawRectangleRec(pdfFormatOption, Color{205, 218, 238, 255});
-            if (overPngFormatOption) DrawRectangleRec(pngFormatOption, Color{205, 218, 238, 255});
+            DrawRectangleRec(pdfFormatOption, saveAsPng ? palette.inputBackground : palette.selection);
+            DrawRectangleRec(pngFormatOption, saveAsPng ? palette.selection : palette.inputBackground);
+            if (overPdfFormatOption) DrawRectangleRec(pdfFormatOption, palette.surfaceHover);
+            if (overPngFormatOption) DrawRectangleRec(pngFormatOption, palette.surfaceHover);
             DrawRectangleLinesEx({formatSelector.x, pdfFormatOption.y, formatSelector.width,
-                                  pdfFormatOption.height + pngFormatOption.height}, 1.0f, GRAY);
-            Text("PDF", (int)pdfFormatOption.x + 8, (int)pdfFormatOption.y + 3, 16, DARKGRAY);
-            Text("PNG", (int)pngFormatOption.x + 8, (int)pngFormatOption.y + 3, 16, DARKGRAY);
+                                  pdfFormatOption.height + pngFormatOption.height}, 1.0f, palette.border);
+            Text("PDF", (int)pdfFormatOption.x + 7, (int)pdfFormatOption.y + 4, 15, palette.secondaryText);
+            Text("PNG", (int)pngFormatOption.x + 7, (int)pngFormatOption.y + 4, 15, palette.secondaryText);
         }
+
+        Color themeButtonFill = overThemeButton ? palette.surfaceHover : palette.surface;
+        DrawRectangleRec(themeButton, themeButtonFill);
+        DrawRectangleLinesEx(themeButton, 1.0f, palette.border);
+        Vector2 themeIconCenter{themeButton.x + themeButton.width / 2, themeButton.y + themeButton.height / 2};
+        if (darkMode) {
+            DrawCircleV(themeIconCenter, 10.0f, palette.accent);
+            DrawCircleV({themeIconCenter.x + 4.0f, themeIconCenter.y - 4.0f}, 9.0f, themeButtonFill);
+        } else {
+            const Color sun{255, 202, 105, 255};
+            DrawCircleV(themeIconCenter, 5.5f, sun);
+            for (int ray = 0; ray < 8; ++ray) {
+                float angle = ray * PI_F / 4.0f;
+                Vector2 from{themeIconCenter.x + std::cos(angle) * 9.0f,
+                             themeIconCenter.y + std::sin(angle) * 9.0f};
+                Vector2 to{themeIconCenter.x + std::cos(angle) * 12.0f,
+                           themeIconCenter.y + std::sin(angle) * 12.0f};
+                DrawLineEx(from, to, 2.0f, sun);
+            }
+        }
+
+        DrawRectangleRec(clearButton, overClearButton ? palette.surfaceHover : palette.surface);
+        DrawRectangleLinesEx(clearButton, 1.0f, palette.border);
+        TextCentered("Clear", (int)(clearButton.x + clearButton.width / 2),
+                     (int)clearButton.y + 8, 16, palette.accent);
         // Decomposition panel (right): one mini graph per attribute, two columns
         for (int len = 1; len <= MAX_LEN; ++len) {
             int col = (len - 1) / 3, row = (len - 1) % 3;
@@ -558,50 +655,51 @@ int main() {
             std::vector<Link> sub = layer(links, len);
 
             TextCentered(TextFormat("%s (%d/%d)", attributeName(len), (int)sub.size(), NUM_DOTS),
-                         (int)c.x, (int)c.y - 78, 16, lengthColor(len));
-            TextCentered(TextFormat("#%d", spell.index[len]), (int)c.x, (int)c.y + 52, 14, GRAY);
-            TextCentered(canonicalString(spell.raw[len]), (int)c.x, (int)c.y + 69, 13, GRAY);
+                         (int)c.x, (int)c.y - 78, 16, lengthColor(len, darkMode));
+            TextCentered(TextFormat("#%d", spell.index[len]), (int)c.x, (int)c.y + 52, 14, palette.mutedText);
+            TextCentered(canonicalString(spell.raw[len]), (int)c.x, (int)c.y + 69, 13, palette.mutedText);
 
             for (const Link& l : sub) {
-                DrawLineEx(dotPosition(l.a, c, 45), dotPosition(l.b, c, 45), 2.0f, lengthColor(len));
+                DrawLineEx(dotPosition(l.a, c, 45), dotPosition(l.b, c, 45), 2.0f,
+                           lengthColor(len, darkMode));
             }
             for (int i = 0; i < NUM_DOTS; ++i) {
                 Vector2 p = dotPosition(i, c, 45);
-                if (i == HOLLOW_DOT) DrawRing(p, 2, 4, 0, 360, 16, GRAY);
-                else DrawCircleV(p, 4, GRAY);
+                if (i == HOLLOW_DOT) DrawRing(p, 2, 4, 0, 360, 16, palette.graphNeutral);
+                else DrawCircleV(p, 4, palette.graphNeutral);
             }
         }
 
         // Status message for the most recent export.
-        if (GetTime() < statusUntil) Text(statusText.c_str(), 10, H - 58, 16, statusColor);
-
-        Text("Drag between dots to link | Right-click a link to delete it | Click a class icon: class symbol | C: clear all",
-             10, H - 30, 18, GRAY);
+        if (GetTime() < statusUntil && !colorMenuOpen && !formatMenuOpen)
+            Text(statusText.c_str(), 10, H - 64, 16, statusIsError ? palette.error : palette.success);
 
         // Search box and its results, on top of everything
-        DrawRectangleRec(searchBox, WHITE);
-        DrawRectangleLinesEx(searchBox, searchFocus ? 2.0f : 1.0f, searchFocus ? DARKBLUE : GRAY);
+        DrawRectangleRec(searchBox, palette.inputBackground);
+        DrawRectangleLinesEx(searchBox, searchFocus ? 2.0f : 1.0f,
+                             searchFocus ? palette.accent : palette.border);
         if (query.empty() && !searchFocus) {
-            Text("Search a spell...", (int)searchBox.x + 8, (int)searchBox.y + 6, 18, GRAY);
+            Text("Search a spell...", (int)searchBox.x + 8, (int)searchBox.y + 6, 18, palette.mutedText);
         } else {
-            Text(query.c_str(), (int)searchBox.x + 8, (int)searchBox.y + 6, 18, BLACK);
+            Text(query.c_str(), (int)searchBox.x + 8, (int)searchBox.y + 6, 18, palette.inputText);
             if (searchFocus && std::fmod(GetTime(), 1.0) < 0.5) {
                 int w = (int)MeasureTextEx(gFont, query.c_str(), 18.0f, 1.0f).x;
-                DrawRectangle((int)searchBox.x + 9 + w, (int)searchBox.y + 6, 2, 20, DARKBLUE);
+                DrawRectangle((int)searchBox.x + 9 + w, (int)searchBox.y + 6, 2, 20, palette.accent);
             }
         }
         if (dropdownOpen) {
-            DrawRectangleRec(dropdown, WHITE);
-            DrawRectangleLinesEx(dropdown, 1.0f, GRAY);
+            DrawRectangleRec(dropdown, palette.inputBackground);
+            DrawRectangleLinesEx(dropdown, 1.0f, palette.border);
             for (int i = 0; i < (int)results.size(); ++i) {
                 Rectangle row{dropdown.x + 1, dropdown.y + i * ROW_H, dropdown.width - 2, ROW_H};
-                if (i == resultSel) DrawRectangleRec(row, Color{214, 228, 248, 255});
-                Text(results[i]->name.c_str(), (int)row.x + 8, (int)row.y + 4, 17, BLACK);
+                if (i == resultSel) DrawRectangleRec(row, palette.selection);
+                Text(results[i]->name.c_str(), (int)row.x + 8, (int)row.y + 4, 17, palette.inputText);
             }
-            if (results.empty()) Text("No spell found", (int)dropdown.x + 8, (int)dropdown.y + 4, 17, GRAY);
+            if (results.empty())
+                Text("No spell found", (int)dropdown.x + 8, (int)dropdown.y + 4, 17, palette.mutedText);
             if (moreResults)
                 Text("... keep typing to narrow down", (int)dropdown.x + 8,
-                     (int)(dropdown.y + results.size() * ROW_H) + 4, 15, GRAY);
+                     (int)(dropdown.y + results.size() * ROW_H) + 4, 15, palette.mutedText);
         }
 
         EndDrawing();
